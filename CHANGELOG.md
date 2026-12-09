@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 ---
+## [sbexec-v0.5.2](https://github.com/tyrchen/sbe/compare/sbexec-v0.5.1..sbexec-v0.5.2) - 2026-12-09
+
+### Bug Fixes
+
+- prepare macOS write parents and Maven proxy auth (v0.5.2) (#42) - ([f4517ef](https://github.com/tyrchen/sbe/commit/f4517efea0567740c6c08908bd26539cf3fa724d)) - Tyr Chen
+
+---
 ## [sbexec-v0.5.1](https://github.com/tyrchen/sbe/compare/sbexec-v0.5.0..sbexec-v0.5.1) - 2026-12-09
 
 ### Miscellaneous Chores
@@ -12,6 +19,7 @@ All notable changes to this project will be documented in this file. See [conven
 ### Other
 
 - Update CHANGELOG.md - ([525a849](https://github.com/tyrchen/sbe/commit/525a849582a9e6c4e0702d588df502aa82f67f1b)) - Tyr Chen
+- Update CHANGELOG.md - ([da84052](https://github.com/tyrchen/sbe/commit/da840524331a90e3e8963b4080c7fdf8e6e72f70)) - Tyr Chen
 
 ---
 ## [sbexec-v0.5.0](https://github.com/tyrchen/sbe/compare/sbexec-v0.4.4..sbexec-v0.5.0) - 2026-11-10
