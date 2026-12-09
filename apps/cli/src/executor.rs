@@ -16,17 +16,17 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use sbe_core::{
     BackendOptions, Sandbox, SandboxBackend, SecurityMode,
     config::{
-        PathKind, ProjectConfigMode, SandboxPath, expand_path, load_configs,
-        resolve_profile_with_mode,
+        PathKind, ProjectConfigMode, SandboxPath, expand_path, is_reserved_env, is_valid_env_name,
+        load_configs, resolve_profile_with_mode,
     },
     detect::{self, Ecosystem},
-    error::CoreError,
     profile::{
         DomainPattern, GrantKind, GrantOrigin, GrantRecord, NetworkMode, ProfileOverrides,
         SandboxProfile,
     },
 };
 use sbe_proxy::{ProxyEndpoint, ProxyServer, allowlist::DomainAllowlist};
+use serde::Deserialize;
 use tokio::{io::AsyncWriteExt, sync::watch};
 use tracing::{info, warn};
 
@@ -372,7 +372,34 @@ async fn build_extra_env(
     command: &[String],
     strict: bool,
 ) -> anyhow::Result<HashMap<String, String>> {
-    let mut env = filter_parent_environment(std::env::vars(), strict);
+    build_extra_env_with_parent(
+        profile,
+        proxy_endpoint,
+        runtime_temp,
+        home,
+        project_dir,
+        command,
+        strict,
+        std::env::vars(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_extra_env_with_parent<I>(
+    profile: &mut SandboxProfile,
+    proxy_endpoint: Option<&ProxyEndpoint>,
+    runtime_temp: &Path,
+    home: &Path,
+    project_dir: &Path,
+    command: &[String],
+    strict: bool,
+    parent_env: I,
+) -> anyhow::Result<HashMap<String, String>>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut env = filter_parent_environment(parent_env, strict);
     let mut inherited: Vec<String> = env.keys().cloned().collect();
     inherited.sort();
     for name in inherited {
@@ -719,6 +746,8 @@ fn is_sensitive_environment_name(name: &str) -> bool {
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "NO_PROXY",
+        "ALL_PROXY",
+        "FTP_PROXY",
         "TMPDIR",
         "TMP",
         "TEMP",
@@ -4692,21 +4721,16 @@ fn node_workspace_contains(root: &Path, project_dir: &Path, program: &str) -> an
     if program == "pnpm"
         && let Some(contents) = read_bounded_project_file(&root.join("pnpm-workspace.yaml"))?
     {
-        let workspace: serde_yaml::Value = serde_yaml::from_slice(&contents)
+        #[derive(Deserialize)]
+        struct PnpmWorkspace {
+            packages: Option<Vec<String>>,
+        }
+        let workspace: PnpmWorkspace = serde_saphyr::from_slice(&contents)
             .context("parse pnpm-workspace.yaml for output policy")?;
         let values = workspace
-            .as_mapping()
-            .and_then(|mapping| mapping.get(serde_yaml::Value::String("packages".to_owned())))
-            .and_then(serde_yaml::Value::as_sequence)
+            .packages
             .context("pnpm-workspace.yaml packages must be an array")?;
-        for value in values {
-            patterns.push(
-                value
-                    .as_str()
-                    .context("pnpm workspace pattern must be a string")?
-                    .to_owned(),
-            );
-        }
+        patterns.extend(values);
     }
 
     let relative = relative
@@ -4725,26 +4749,38 @@ fn node_workspace_contains(root: &Path, project_dir: &Path, program: &str) -> an
 }
 
 fn workspace_glob_matches_prefix(pattern: &str, path: &str) -> bool {
-    fn matches(pattern: &[&str], path: &[&str]) -> bool {
-        let Some((component, remaining_pattern)) = pattern.split_first() else {
-            return true;
-        };
-        if *component == "**" {
-            return matches(remaining_pattern, path)
-                || path
-                    .split_first()
-                    .is_some_and(|(_, remaining_path)| matches(pattern, remaining_path));
-        }
-        path.split_first()
-            .is_some_and(|(path_component, remaining_path)| {
-                workspace_component_matches(component, path_component)
-                    && matches(remaining_pattern, remaining_path)
-            })
+    let mut pattern: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
+    if pattern.is_empty() {
+        return false;
     }
-
-    let pattern: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
+    // Collapse consecutive `**` and evaluate with polynomial-time DP so
+    // adversarial workspace globs cannot trigger exponential backtracking.
+    pattern.dedup_by(|left, right| *left == "**" && *right == "**");
     let path: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    !pattern.is_empty() && matches(&pattern, &path)
+
+    let mut matched = vec![false; path.len() + 1];
+    matched[0] = true;
+    for component in &pattern {
+        let mut next = vec![false; path.len() + 1];
+        if *component == "**" {
+            let mut seen_match = false;
+            for index in 0..=path.len() {
+                if matched[index] {
+                    seen_match = true;
+                }
+                next[index] = seen_match;
+            }
+        } else {
+            for index in 0..path.len() {
+                if matched[index] && workspace_component_matches(component, path[index]) {
+                    next[index + 1] = true;
+                }
+            }
+        }
+        matched = next;
+    }
+    // Prefix match: every pattern component matched some prefix of `path`.
+    matched.into_iter().any(|ok| ok)
 }
 
 fn workspace_component_matches(pattern: &str, value: &str) -> bool {
@@ -4783,32 +4819,21 @@ fn workspace_component_matches(pattern: &str, value: &str) -> bool {
 #[cfg(target_os = "linux")]
 fn yarn_pnp_configuration(project_dir: &Path) -> anyhow::Result<(bool, bool)> {
     if let Some(contents) = read_bounded_project_file(&project_dir.join(".yarnrc.yml"))? {
-        let config: serde_yaml::Value =
-            serde_yaml::from_slice(&contents).context("parse .yarnrc.yml for output policy")?;
-        let mapping = if config.is_null() {
-            None
-        } else {
-            Some(
-                config
-                    .as_mapping()
-                    .context(".yarnrc.yml must contain a mapping")?,
-            )
-        };
-        let linker = mapping
-            .and_then(|mapping| mapping.get(serde_yaml::Value::String("nodeLinker".to_owned())))
-            .and_then(serde_yaml::Value::as_str);
-        let uses_pnp = match linker {
+        #[derive(Default, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct YarnConfig {
+            node_linker: Option<String>,
+            pnp_enable_esm_loader: Option<bool>,
+        }
+        let config: Option<YarnConfig> =
+            serde_saphyr::from_slice(&contents).context("parse .yarnrc.yml for output policy")?;
+        let config = config.unwrap_or_default();
+        let uses_pnp = match config.node_linker.as_deref() {
             None | Some("pnp") => true,
             Some("node-modules" | "pnpm") => false,
             Some(other) => anyhow::bail!("unsupported Yarn nodeLinker value '{other}'"),
         };
-        let uses_esm_loader = uses_pnp
-            && mapping
-                .and_then(|mapping| {
-                    mapping.get(serde_yaml::Value::String("pnpEnableEsmLoader".to_owned()))
-                })
-                .and_then(serde_yaml::Value::as_bool)
-                .unwrap_or(false);
+        let uses_esm_loader = uses_pnp && config.pnp_enable_esm_loader.unwrap_or(false);
         return Ok((uses_pnp, uses_esm_loader));
     }
 
@@ -4938,7 +4963,7 @@ fn print_inspect_output(
     for value in redacted.env.values_mut() {
         *value = "<redacted>".to_owned();
     }
-    let yaml = serde_yaml::to_string(&redacted).context("serialize resolved profile")?;
+    let yaml = serde_saphyr::to_string(&redacted).context("serialize resolved profile")?;
     eprintln!("{yaml}");
     eprintln!("effectiveEnvironment:");
     let mut names: Vec<&String> = effective_environment.keys().collect();
@@ -4962,35 +4987,10 @@ fn print_inspect_output(
 }
 
 fn resolve_cli_environment(args: &RunArgs) -> anyhow::Result<HashMap<String, String>> {
-    const RESERVED: &[&str] = &[
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "no_proxy",
-        "TMPDIR",
-        "TMP",
-        "TEMP",
-        "XDG_RUNTIME_DIR",
-        "CARGO_TARGET_DIR",
-        "CARGO_BUILD_TARGET_DIR",
-        "CARGO_BUILD_BUILD_DIR",
-        "PIP_CACHE_DIR",
-        "UV_CACHE_DIR",
-        "MIX_BUILD_ROOT",
-        "MIX_DEPS_PATH",
-        "REBAR_CACHE_DIR",
-        "GRADLE_USER_HOME",
-        "COURSIER_CACHE",
-        "SBT_OPTS",
-        "JAVA_TOOL_OPTIONS",
-        "SBE_PROXY_TOKEN",
-    ];
     let mut env = HashMap::new();
     for name in &args.keep_env {
         validate_env_name(name)?;
-        if RESERVED.contains(&name.as_str()) {
+        if is_reserved_env(name) {
             anyhow::bail!("environment variable '{name}' is reserved by sbe");
         }
         if let Ok(value) = std::env::var(name) {
@@ -5002,7 +5002,7 @@ fn resolve_cli_environment(args: &RunArgs) -> anyhow::Result<HashMap<String, Str
             .split_once('=')
             .ok_or_else(|| anyhow::anyhow!("--env requires NAME=VALUE"))?;
         validate_env_name(name)?;
-        if RESERVED.contains(&name) {
+        if is_reserved_env(name) {
             anyhow::bail!("environment variable '{name}' is reserved by sbe");
         }
         if value.contains('\0') {
@@ -5014,10 +5014,7 @@ fn resolve_cli_environment(args: &RunArgs) -> anyhow::Result<HashMap<String, Str
 }
 
 fn validate_env_name(name: &str) -> anyhow::Result<()> {
-    let mut bytes = name.bytes();
-    if !matches!(bytes.next(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'_'))
-        || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
+    if !is_valid_env_name(name) {
         anyhow::bail!("invalid environment variable name '{name}'");
     }
     Ok(())
@@ -5123,11 +5120,6 @@ pub fn print_profiles() -> anyhow::Result<()> {
         println!();
     }
     Ok(())
-}
-
-#[allow(dead_code)]
-fn _core_error_compile_check(err: CoreError) -> CoreError {
-    err
 }
 
 #[cfg(test)]
@@ -5513,7 +5505,7 @@ mod tests {
             "standard mode deliberately permits mutable executable build output"
         );
 
-        let environment = build_extra_env(
+        let environment = build_extra_env_with_parent(
             &mut profile,
             None,
             runtime.path(),
@@ -5521,6 +5513,7 @@ mod tests {
             project.path(),
             &["cargo".to_owned(), "test".to_owned()],
             false,
+            std::iter::empty::<(String, String)>(),
         )
         .await
         .unwrap();
@@ -5531,7 +5524,7 @@ mod tests {
         assert!(!environment.contains_key("SCCACHE_CLIENT_SIDE"));
         assert!(!environment.contains_key("CARGO_BUILD_BUILD_DIR"));
 
-        let configured_environment = build_extra_env(
+        let configured_environment = build_extra_env_with_parent(
             &mut profile,
             None,
             runtime.path(),
@@ -5544,6 +5537,7 @@ mod tests {
                 "build.target-dir='configured-target'".to_owned(),
             ],
             false,
+            std::iter::empty::<(String, String)>(),
         )
         .await
         .unwrap();
@@ -9095,5 +9089,36 @@ mod tests {
             .is_err()
         );
         assert_eq!(std::fs::read_to_string(target).unwrap(), "sentinel");
+    }
+
+    #[test]
+    fn test_should_strip_all_proxy_and_ftp_proxy_from_parent_env() {
+        let filtered = filter_parent_environment(
+            [
+                (
+                    "ALL_PROXY".to_owned(),
+                    "socks5://user:pass@127.0.0.1:1080".to_owned(),
+                ),
+                ("all_proxy".to_owned(), "http://127.0.0.1:8080".to_owned()),
+                ("FTP_PROXY".to_owned(), "http://127.0.0.1:2121".to_owned()),
+                ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ],
+            false,
+        );
+        assert!(!filtered.contains_key("ALL_PROXY"));
+        assert!(!filtered.contains_key("all_proxy"));
+        assert!(!filtered.contains_key("FTP_PROXY"));
+        assert_eq!(filtered.get("PATH").map(String::as_str), Some("/usr/bin"));
+    }
+
+    #[test]
+    fn test_should_match_adversarial_workspace_glob_in_polynomial_time() {
+        let pattern = format!("{}target", "**/".repeat(64));
+        let path = format!("{}other", "a/".repeat(64));
+        assert!(!workspace_glob_matches_prefix(&pattern, &path));
+        assert!(workspace_glob_matches_prefix(
+            &pattern,
+            &format!("{path}/target/sub")
+        ));
     }
 }

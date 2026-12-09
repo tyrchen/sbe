@@ -32,6 +32,7 @@ pub(super) async fn run_sandboxed(
     let validation = Command::new("/usr/bin/sandbox-exec")
         .arg("-f")
         .arg(&sbpl_path)
+        .arg("--")
         .arg("/usr/bin/true")
         .env_clear()
         .stdin(std::process::Stdio::null())
@@ -52,7 +53,7 @@ pub(super) async fn run_sandboxed(
         .ok_or_else(|| CoreError::Backend("empty command vector".to_owned()))?;
 
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.arg("-f").arg(&sbpl_path);
+    cmd.arg("-f").arg(&sbpl_path).arg("--");
     cmd.arg(program);
     cmd.args(&command[1..]);
 
@@ -68,16 +69,22 @@ pub(super) async fn run_sandboxed(
 
     // Mark every ambient descriptor close-on-exec while preserving Tokio's
     // internal exec-error pipe until the successful exec boundary.
+    // On macOS, `ulimit -n` can be 1,000,000+, so bound the pre_exec scan using
+    // the highest currently open descriptor reported by `/dev/fd` (Rust/Tokio
+    // descriptors created concurrently already carry `O_CLOEXEC`).
     let max_fd = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
     let max_fd = if max_fd > 0 {
         max_fd.min(libc::c_int::MAX as libc::c_long) as libc::c_int
     } else {
         1024
     };
+    let scan_limit = highest_open_fd()
+        .map(|highest| highest.saturating_add(64).max(1024).min(max_fd))
+        .unwrap_or_else(|| max_fd.min(65_536));
     // SAFETY: fcntl is async-signal-safe and this closure does not allocate.
     unsafe {
         cmd.pre_exec(move || {
-            for fd in 3..max_fd {
+            for fd in 3..=scan_limit {
                 if libc::fcntl(fd, libc::F_GETFD) >= 0
                     && libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0
                 {
@@ -115,4 +122,21 @@ fn write_sbpl_tempfile(content: &str) -> Result<NamedTempFile, CoreError> {
         .set_permissions(perms)
         .map_err(|e| CoreError::Backend(format!("failed to set SBPL file permissions: {e}")))?;
     Ok(file)
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "reading /dev/fd is a fast in-memory kernel directory walk before fork"
+)]
+fn highest_open_fd() -> Option<libc::c_int> {
+    let entries = std::fs::read_dir("/dev/fd").ok()?;
+    let mut highest: libc::c_int = 2;
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str()
+            && let Ok(fd) = name.parse::<libc::c_int>()
+        {
+            highest = highest.max(fd);
+        }
+    }
+    Some(highest)
 }
