@@ -6,6 +6,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use subtle::ConstantTimeEq;
 use tokio::{
     io::{
         AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
@@ -570,27 +571,30 @@ fn is_global_v4(ip: Ipv4Addr) -> bool {
 }
 
 fn is_global_v6(ip: Ipv6Addr) -> bool {
-    let segments = ip.segments();
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_global_v4(mapped);
     }
-    !(ip.is_unspecified()
-        || ip.is_loopback()
-        || ip.is_multicast()
-        || (segments[0] & 0xfe00) == 0xfc00
-        || (segments[0] & 0xffc0) == 0xfe80
-        || (segments[0] & 0xffc0) == 0xfec0
-        // Local-use translation, discard-only, and IETF protocol-assignment
-        // blocks are not ordinary globally routable destinations.
-        || (segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 1)
-        || (segments[0] == 0x0100
-            && segments[1] == 0
-            && segments[2] == 0
-            && segments[3] == 0)
-        || (segments[0] == 0x2001 && segments[1] <= 0x01ff)
+    let segments = ip.segments();
+    // Fail closed: only IANA Global Unicast (2000::/3) is globally routable.
+    // This automatically excludes unspecified (::), loopback (::1), IPv4-compatible
+    // (::a.b.c.d), NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48),
+    // discard-only (100::/64), ULA (fc00::/7), link-local (fe80::/10), site-local
+    // (fec0::/10), multicast (ff00::/8), and all unallocated/reserved ranges.
+    if (segments[0] & 0xe000) != 0x2000 {
+        return false;
+    }
+    // 6to4 (2002::/16, RFC 3056) embeds an IPv4 address in segments 1 and 2.
+    if segments[0] == 0x2002 {
+        let embedded = Ipv4Addr::from(((segments[1] as u32) << 16) | (segments[2] as u32));
+        return is_global_v4(embedded);
+    }
+    !(
+        // IETF protocol assignments (2001::/23, includes Teredo & benchmarking)
+        (segments[0] == 0x2001 && segments[1] <= 0x01ff)
+        // Documentation prefixes (2001:db8::/32 and 3fff::/20)
         || (segments[0] == 0x2001 && segments[1] == 0x0db8)
         || (segments[0] == 0x3fff && segments[1] < 0x1000)
-        || segments[0] == 0x5f00)
+    )
 }
 
 async fn write_response<W: AsyncWrite + Unpin>(
@@ -605,14 +609,7 @@ async fn write_response<W: AsyncWrite + Unpin>(
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut difference = 0_u8;
-    for (&left, &right) in left.iter().zip(right) {
-        difference |= left ^ right;
-    }
-    difference == 0
+    bool::from(left.ct_eq(right))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -701,6 +698,11 @@ mod tests {
             "fc00::1",
             "2001:db8::1",
             "64:ff9b:1::1",
+            "64:ff9b::169.254.169.254",
+            "::127.0.0.2",
+            "::ffff:127.0.0.1",
+            "2002:7f00:1::1",
+            "2002:a9fe:a9fe::1",
             "100::1",
             "2001:20::1",
             "3fff::1",
@@ -711,6 +713,8 @@ mod tests {
         }
         assert!(is_global("1.1.1.1".parse().unwrap()));
         assert!(is_global("2606:4700:4700::1111".parse().unwrap()));
+        assert!(is_global("::ffff:1.1.1.1".parse().unwrap()));
+        assert!(is_global("2002:0101:0101::1".parse().unwrap()));
     }
 
     #[tokio::test]

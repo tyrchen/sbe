@@ -1,7 +1,7 @@
 //! Deterministic policy rendering for `--dry-run` and `sbe inspect`.
 //!
 //! The output is YAML so it both reads cleanly and round-trips through
-//! `serde_yaml::from_str` in tests.
+//! `serde_saphyr::from_str` in tests.
 
 use std::fmt::Write;
 
@@ -296,7 +296,7 @@ mod tests {
             strict_mode(),
         );
 
-        let value: serde_yaml::Value = serde_yaml::from_str(&out).expect("policy YAML parses");
+        let value: serde_json::Value = serde_saphyr::from_str(&out).expect("policy YAML parses");
         assert_eq!(value["backend"].as_str(), Some("landlock+seccomp"));
         assert_eq!(value["landlockAbi"].as_str(), Some("v4"));
     }
@@ -316,14 +316,14 @@ mod tests {
             strict_options(),
             strict_mode(),
         );
-        let value: serde_yaml::Value = serde_yaml::from_str(&out).expect("policy YAML parses");
+        let value: serde_json::Value = serde_saphyr::from_str(&out).expect("policy YAML parses");
         let handled = &value["landlock"]["handled"];
-        let fs = handled["fs"].as_sequence().expect("filesystem rights");
+        let fs = handled["fs"].as_array().expect("filesystem rights");
 
         assert!(handled["net"].is_null());
         assert!(fs.iter().any(|right| right.as_str() == Some("resolveUnix")));
         let scoped = value["landlock"]["scoped"]
-            .as_sequence()
+            .as_array()
             .expect("signal scope remains active");
         assert_eq!(scoped.len(), 1);
         assert_eq!(scoped[0].as_str(), Some("signal"));
@@ -342,9 +342,9 @@ mod tests {
             strict_options(),
             strict_mode(),
         );
-        let value: serde_yaml::Value = serde_yaml::from_str(&out).expect("policy YAML parses");
+        let value: serde_json::Value = serde_saphyr::from_str(&out).expect("policy YAML parses");
         let scoped = value["landlock"]["scoped"]
-            .as_sequence()
+            .as_array()
             .expect("Landlock scopes");
 
         assert!(scoped.iter().any(|scope| scope.as_str() == Some("signal")));
@@ -354,7 +354,7 @@ mod tests {
                 .any(|scope| scope.as_str() == Some("abstractUnixSocket"))
         );
         let read_anchors = value["landlock"]["readAllowlistAnchors"]
-            .as_sequence()
+            .as_array()
             .expect("read anchors");
         assert!(
             !read_anchors
@@ -375,11 +375,11 @@ mod tests {
             BackendOptions::default(),
             SecurityMode::Standard,
         );
-        let value: serde_yaml::Value = serde_yaml::from_str(&out).expect("policy YAML parses");
+        let value: serde_json::Value = serde_saphyr::from_str(&out).expect("policy YAML parses");
 
         assert!(
             value["landlock"]["scoped"]
-                .as_sequence()
+                .as_array()
                 .is_some_and(Vec::is_empty)
         );
     }
