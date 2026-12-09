@@ -85,10 +85,8 @@ jobs:
       # setup action verifies both checksum and build provenance. On native
       # targets the sandboxed build warms the upload action's cache;
       # cross-musl targets use a host-native sandboxed check.
-      - name: Install sbe 0.4.3 (dogfood)
-        uses: tyrchen/sbe@4239b428329c3ecf0d5aec4c2a51fd714482d9f9 # sbexec-v0.4.3
-        with:
-          version: '0.4.3'
+      - name: Install sbe 0.5.2 (dogfood)
+        uses: tyrchen/sbe@9698cb3223f3f690d941be686411966e61ef1181 # sbexec-v0.5.2
       - name: Pre-build under sbe (dogfood)
         shell: bash
         env:
@@ -97,10 +95,6 @@ jobs:
           set -euo pipefail
           case "$TARGET" in
             aarch64-apple-darwin)
-              # macOS 26 runners use Homebrew rustup without a pre-existing
-              # ~/.cargo; create the Cargo cache parents before bootstrapping
-              # with sbe 0.4.3.
-              mkdir -p "${CARGO_HOME:-$HOME/.cargo}/registry" "${CARGO_HOME:-$HOME/.cargo}/git"
               rustup target add "$TARGET"
               sbe run -- \
                 cargo build --release --locked --target "$TARGET" \
