@@ -37,6 +37,7 @@ const EXIT_SBE_ERROR: u8 = 125;
 const EXIT_SANDBOX_FAILED: u8 = 126;
 const STANDARD_NO_PROXY: &str = "localhost,.localhost,127.0.0.1,::1";
 const STANDARD_JAVA_NON_PROXY_HOSTS: &str = "localhost|*.localhost|127.*|[::1]";
+const STANDARD_MAVEN_NON_PROXY_HOSTS: &str = "localhost|*.localhost|127.*|::1";
 const STANDARD_GRADLE_MUTABLE_SUBDIRECTORIES: &[&str] = &[
     ".tmp",
     "caches",
@@ -141,6 +142,8 @@ async fn execute_inner(args: &RunArgs) -> anyhow::Result<ExitCode> {
         }
         #[cfg(target_os = "linux")]
         ensure_literal_write_targets(&profile, &args.command, &pwd)?;
+        #[cfg(target_os = "macos")]
+        prepare_macos_write_parents(&profile, args.strict);
     }
 
     // Give each invocation an isolated temporary tree. The handle remains
@@ -588,7 +591,81 @@ where
             .unwrap_or(GrantOrigin::Runtime);
         record_effective_environment(profile, &name, origin);
     }
+    if let Some(endpoint) = proxy_endpoint
+        && profile_name == "java"
+    {
+        let has_explicit_global_settings =
+            command_aliased_option_value(command, "--global-settings", "-gs").is_some()
+                || env.get("MAVEN_ARGS").is_some_and(|args| {
+                    maven_settings_option_value(args, "--global-settings", "-gs").is_some()
+                })
+                || project_maven_config_has_global_settings(project_dir)?;
+        if !has_explicit_global_settings {
+            let non_proxy_hosts = if strict {
+                ""
+            } else {
+                STANDARD_MAVEN_NON_PROXY_HOSTS
+            };
+            let settings_path =
+                install_maven_proxy_settings(runtime_temp, endpoint, non_proxy_hosts).await?;
+            let merged = match env.get("MAVEN_ARGS").map(|value| value.trim()) {
+                Some(existing) if !existing.is_empty() => {
+                    format!("{existing} -gs {settings_path}")
+                }
+                _ => format!("-gs {settings_path}"),
+            };
+            insert_runtime_environment(profile, &mut env, "MAVEN_ARGS", merged);
+        }
+    }
     Ok(env)
+}
+
+async fn install_maven_proxy_settings(
+    runtime_temp: &Path,
+    endpoint: &ProxyEndpoint,
+    non_proxy_hosts: &str,
+) -> anyhow::Result<String> {
+    let path = runtime_temp.join("maven-proxy-settings.xml");
+    let path_text = path
+        .to_str()
+        .context("private Maven proxy settings path is not valid UTF-8")?;
+    if path_text.chars().any(|character| {
+        character.is_control() || character.is_ascii_whitespace() || "'\"\\".contains(character)
+    }) {
+        anyhow::bail!("private Maven proxy settings path contains unsupported option characters");
+    }
+
+    let xml = endpoint.maven_proxy_settings_xml(non_proxy_hosts);
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(&path)
+        .await
+        .context("failed to create private Maven proxy settings")?;
+    file.write_all(xml.as_bytes())
+        .await
+        .context("failed to write private Maven proxy settings")?;
+    file.sync_all()
+        .await
+        .context("failed to persist private Maven proxy settings")?;
+    Ok(path_text.to_owned())
+}
+
+fn project_maven_config_has_global_settings(project_dir: &Path) -> anyhow::Result<bool> {
+    let config = project_dir.join(".mvn/maven.config");
+    let Some(contents) = read_bounded_project_file(&config)? else {
+        return Ok(false);
+    };
+    let contents = std::str::from_utf8(&contents)
+        .with_context(|| format!("Maven argument config is not UTF-8: {}", config.display()))?;
+    let arguments = contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(maven_settings_option_value(&arguments, "--global-settings", "-gs").is_some())
 }
 
 async fn install_java_proxy_agent(runtime_temp: &Path) -> anyhow::Result<String> {
@@ -2827,6 +2904,173 @@ fn prepare_standard_gradle_directories(
         })?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the trusted parent creates missing parent directories of writable subpaths on macOS \
+              before Seatbelt restricts writes"
+)]
+fn prepare_macos_write_parents(profile: &SandboxProfile, strict: bool) {
+    // macOS Seatbelt `(allow file-write* (subpath "/a/b/c"))` allows creating
+    // `/a/b/c` only if its parent `/a/b` already exists. On fresh runners
+    // (for example Homebrew-managed rustup where `~/.cargo` has not been
+    // created yet), creating the missing parent directory here keeps the
+    // narrower subpath grant intact (protecting siblings like `~/.cargo/bin`
+    // and `~/.cargo/config.toml`) while letting the child create its cache
+    // subdirectory inside the sandbox.
+    for grant in &profile.allow_write {
+        if grant.kind != PathKind::Subpath {
+            continue;
+        }
+        let Some(parent) = grant.path.parent() else {
+            continue;
+        };
+        if parent.as_os_str().is_empty() || parent == Path::new("/") {
+            continue;
+        }
+        match std::fs::symlink_metadata(parent) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => continue,
+        }
+        let resolved_parent =
+            resolve_existing_ancestor(parent).unwrap_or_else(|| parent.to_path_buf());
+        let inside_denied_read = profile.deny_read.iter().any(|denied| {
+            let denied =
+                resolve_existing_ancestor(&denied.path).unwrap_or_else(|| denied.path.clone());
+            resolved_parent.starts_with(&denied)
+        });
+        if inside_denied_read {
+            continue;
+        }
+        if let Err(error) = create_directory_chain_safely(parent, strict) {
+            warn!(
+                path = %parent.display(),
+                %error,
+                "could not prepare parent directory for macOS writable subpath"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "descriptor-relative parent directory creation runs synchronously before sandbox \
+              spawn"
+)]
+fn create_directory_chain_safely(target: &Path, strict: bool) -> anyhow::Result<()> {
+    let mut existing = target;
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(existing) {
+            Ok(metadata) => {
+                if !metadata.is_dir() {
+                    anyhow::bail!(
+                        "existing ancestor '{}' is not a real directory",
+                        existing.display()
+                    );
+                }
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name() else {
+                    anyhow::bail!("cannot locate existing ancestor for '{}'", target.display());
+                };
+                missing.push(name.to_os_string());
+                existing = existing.parent().with_context(|| {
+                    format!("cannot locate existing ancestor for '{}'", target.display())
+                })?;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed to inspect ancestor '{}'", existing.display())
+                });
+            }
+        }
+    }
+
+    let base = std::fs::canonicalize(existing)
+        .with_context(|| format!("failed to resolve ancestor '{}'", existing.display()))?;
+    if strict && base != existing && !macos_system_alias_only(existing, &base) {
+        anyhow::bail!(
+            "refusing to create directories through symlink ancestor '{}'",
+            existing.display()
+        );
+    }
+
+    let base_cstr = CString::new(base.as_os_str().as_bytes())
+        .context("ancestor directory path contains NUL")?;
+    // SAFETY: base_cstr is NUL-terminated; the returned descriptor is owned
+    // immediately and closed on drop.
+    let raw_fd = unsafe {
+        libc::open(
+            base_cstr.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if raw_fd < 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("failed to open ancestor '{}'", base.display()));
+    }
+    let mut current_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw_fd) };
+
+    for component in missing.into_iter().rev() {
+        let name =
+            CString::new(component.as_bytes()).context("directory component contains NUL")?;
+        // SAFETY: current_fd is a valid open directory FD and name is
+        // NUL-terminated.
+        let created = unsafe { libc::mkdirat(current_fd.as_raw_fd(), name.as_ptr(), 0o755) };
+        if created < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error).with_context(|| {
+                    format!(
+                        "failed to create directory component '{}' for '{}'",
+                        component.to_string_lossy(),
+                        target.display()
+                    )
+                });
+            }
+        }
+        // SAFETY: current_fd is a valid open directory FD and name is
+        // NUL-terminated; O_NOFOLLOW prevents traversing a raced symlink.
+        let next_fd = unsafe {
+            libc::openat(
+                current_fd.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if next_fd < 0 {
+            return Err(std::io::Error::last_os_error()).with_context(|| {
+                format!(
+                    "failed to open created directory component '{}' for '{}'",
+                    component.to_string_lossy(),
+                    target.display()
+                )
+            });
+        }
+        current_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(next_fd) };
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_system_alias_only(lexical: &Path, canonical: &Path) -> bool {
+    const PREFIXES: &[(&str, &str)] = &[
+        ("/var", "/private/var"),
+        ("/tmp", "/private/tmp"),
+        ("/etc", "/private/etc"),
+    ];
+    PREFIXES.iter().any(|(alias, real)| {
+        lexical
+            .strip_prefix(alias)
+            .ok()
+            .is_some_and(|suffix| Path::new(real).join(suffix) == canonical)
+    })
 }
 
 fn remove_builtin_workspace_read_denials(profile: &mut SandboxProfile, project_dir: &Path) {
@@ -9120,5 +9364,152 @@ mod tests {
             &pattern,
             &format!("{path}/target/sub")
         ));
+    }
+
+    #[tokio::test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "synchronous filesystem inspection is isolated to this unit test"
+    )]
+    async fn test_should_inject_maven_proxy_settings_and_preserve_maven_args() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let mut profile =
+            SandboxProfile::for_ecosystem(Ecosystem::Java, home.path(), project.path());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let proxy = start_proxy_if_needed(&profile, shutdown_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let env = build_extra_env_with_parent(
+            &mut profile,
+            Some(&proxy.endpoint),
+            runtime.path(),
+            home.path(),
+            project.path(),
+            &["mvn".to_owned(), "-q".to_owned(), "compile".to_owned()],
+            false,
+            [("MAVEN_ARGS".to_owned(), "-ntp".to_owned())],
+        )
+        .await
+        .unwrap();
+
+        let settings_path = runtime.path().join("maven-proxy-settings.xml");
+        let maven_args = env.get("MAVEN_ARGS").unwrap();
+        assert_eq!(maven_args, &format!("-ntp -gs {}", settings_path.display()));
+        let metadata = std::fs::metadata(&settings_path).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o400);
+        let contents = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(contents.contains(&format!("<port>{}</port>", proxy.endpoint.port)));
+        assert!(contents.contains(&format!(
+            "<nonProxyHosts>{STANDARD_MAVEN_NON_PROXY_HOSTS}</nonProxyHosts>"
+        )));
+        assert!(contents.contains(&format!(
+            "<password>{}</password>",
+            env.get("SBE_PROXY_TOKEN").unwrap()
+        )));
+
+        // Strict mode omits nonProxyHosts and does not inherit ambient MAVEN_ARGS.
+        let strict_runtime = tempfile::tempdir().unwrap();
+        let mut strict_profile =
+            SandboxProfile::for_ecosystem(Ecosystem::Java, home.path(), project.path());
+        let strict_env = build_extra_env_with_parent(
+            &mut strict_profile,
+            Some(&proxy.endpoint),
+            strict_runtime.path(),
+            home.path(),
+            project.path(),
+            &["mvn".to_owned(), "compile".to_owned()],
+            true,
+            [("MAVEN_ARGS".to_owned(), "-ntp".to_owned())],
+        )
+        .await
+        .unwrap();
+        let strict_settings = strict_runtime.path().join("maven-proxy-settings.xml");
+        assert_eq!(
+            strict_env.get("MAVEN_ARGS").map(String::as_str),
+            Some(format!("-gs {}", strict_settings.display()).as_str())
+        );
+        let strict_contents = std::fs::read_to_string(&strict_settings).unwrap();
+        assert!(!strict_contents.contains("<nonProxyHosts>"));
+
+        // Explicit -gs on the command line must not be clobbered.
+        let explicit_runtime = tempfile::tempdir().unwrap();
+        let mut explicit_profile =
+            SandboxProfile::for_ecosystem(Ecosystem::Java, home.path(), project.path());
+        let explicit_env = build_extra_env_with_parent(
+            &mut explicit_profile,
+            Some(&proxy.endpoint),
+            explicit_runtime.path(),
+            home.path(),
+            project.path(),
+            &[
+                "mvn".to_owned(),
+                "-gs".to_owned(),
+                "/custom/global.xml".to_owned(),
+                "compile".to_owned(),
+            ],
+            false,
+            [("MAVEN_ARGS".to_owned(), "-ntp".to_owned())],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            explicit_env.get("MAVEN_ARGS").map(String::as_str),
+            Some("-ntp")
+        );
+        assert!(
+            !explicit_runtime
+                .path()
+                .join("maven-proxy-settings.xml")
+                .exists()
+        );
+
+        let _ = shutdown_tx.send(true);
+        await_proxy_shutdown(proxy).await.unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "synchronous filesystem setup is isolated to this macOS parent-preparation test"
+    )]
+    fn test_should_prepare_missing_macos_write_parents_without_crossing_symlinks_or_denied_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let project = root.path().join("project");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+
+        let mut profile = SandboxProfile::for_ecosystem(Ecosystem::Rust, &home, &project);
+        profile
+            .allow_write
+            .push(SandboxPath::dir(home.join(".ssh/should-not-create/sub")));
+        prepare_macos_write_parents(&profile, false);
+
+        assert!(
+            home.join(".cargo").is_dir(),
+            "missing ~/.cargo parent must be created for ~/.cargo/registry"
+        );
+        assert!(
+            !home.join(".cargo/registry").exists(),
+            "child cache directory itself should be left for Cargo to create"
+        );
+        assert!(
+            !home.join(".ssh").exists(),
+            "denied read path must never be created as a write parent"
+        );
+
+        // Strict mode must refuse to create subdirectories through a user symlink.
+        let outside = tempfile::tempdir().unwrap();
+        let link = home.join("linked-base");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        assert!(create_directory_chain_safely(&link.join("nested"), true).is_err());
+        assert!(!outside.path().join("nested").exists());
     }
 }
