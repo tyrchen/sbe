@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 ---
+## [sbexec-v0.5.1](https://github.com/tyrchen/sbe/compare/sbexec-v0.5.0..sbexec-v0.5.1) - 2026-12-09
+
+### Miscellaneous Chores
+
+- **(security)** upgrade deps, harden sandbox/proxy, and release 0.5.1 (#41) - ([1f878c0](https://github.com/tyrchen/sbe/commit/1f878c07c287d486b52525bd0fedb690c853e247)) - Tyr Chen
+
+### Other
+
+- Update CHANGELOG.md - ([525a849](https://github.com/tyrchen/sbe/commit/525a849582a9e6c4e0702d588df502aa82f67f1b)) - Tyr Chen
+
+---
 ## [sbexec-v0.5.0](https://github.com/tyrchen/sbe/compare/sbexec-v0.4.4..sbexec-v0.5.0) - 2026-11-10
 
 ### Bug Fixes
