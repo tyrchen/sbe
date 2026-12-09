@@ -307,7 +307,7 @@ impl SandboxProfile {
     /// Build the default profile for an ecosystem from the embedded YAML defaults.
     pub fn for_ecosystem(ecosystem: Ecosystem, home: &Path, pwd: &Path) -> Self {
         let defaults: DefaultsFile =
-            serde_yaml::from_str(DEFAULTS_YAML).expect("embedded defaults.yaml is invalid");
+            serde_saphyr::from_str(DEFAULTS_YAML).expect("embedded defaults.yaml is invalid");
 
         let common = &defaults.common;
         let profile_name = ecosystem.to_string();
@@ -1273,9 +1273,9 @@ mod tests {
     #[test]
     fn test_should_parse_both_defaults_files() {
         let macos: DefaultsFile =
-            serde_yaml::from_str(include_str!("defaults-macos.yaml")).expect("macOS defaults");
+            serde_saphyr::from_str(include_str!("defaults-macos.yaml")).expect("macOS defaults");
         let linux: DefaultsFile =
-            serde_yaml::from_str(include_str!("defaults-linux.yaml")).expect("Linux defaults");
+            serde_saphyr::from_str(include_str!("defaults-linux.yaml")).expect("Linux defaults");
         for name in ["node", "rust", "python", "elixir", "java"] {
             assert!(macos.profiles.contains_key(name), "macos missing {name}");
             assert!(linux.profiles.contains_key(name), "linux missing {name}");
@@ -1294,7 +1294,7 @@ mod tests {
     #[test]
     fn macos_defaults_allow_github_actions_toolcache_runtimes() {
         let macos: DefaultsFile =
-            serde_yaml::from_str(include_str!("defaults-macos.yaml")).expect("macOS defaults");
+            serde_saphyr::from_str(include_str!("defaults-macos.yaml")).expect("macOS defaults");
         for (profile, path) in [
             ("node", "/Users/runner/hostedtoolcache/node/"),
             ("python", "/Users/runner/hostedtoolcache/Python/"),
@@ -1550,6 +1550,41 @@ mod tests {
         assert!(
             profile.validate_security_invariants().is_ok(),
             "hard links wholly contained in writable roots are safe"
+        );
+    }
+
+    #[test]
+    fn test_should_deny_claude_credentials_by_default() {
+        let home = PathBuf::from("/Users/test");
+        let pwd = PathBuf::from("/Users/test/project");
+        for raw in [
+            include_str!("defaults-macos.yaml"),
+            include_str!("defaults-linux.yaml"),
+        ] {
+            let defaults: DefaultsFile = serde_saphyr::from_str(raw).expect("valid defaults YAML");
+            assert!(
+                defaults.common.deny_read.iter().any(|p| p == "~/.claude/"),
+                "defaults must deny ~/.claude/"
+            );
+            assert!(
+                defaults
+                    .common
+                    .deny_read
+                    .iter()
+                    .any(|p| p == "~/.claude.json"),
+                "defaults must deny ~/.claude.json"
+            );
+        }
+        let profile = SandboxProfile::for_ecosystem(Ecosystem::Node, &home, &pwd);
+        assert!(
+            profile
+                .deny_read
+                .contains(&SandboxPath::dir(home.join(".claude")))
+        );
+        assert!(
+            profile
+                .deny_read
+                .contains(&SandboxPath::file(home.join(".claude.json")))
         );
     }
 }

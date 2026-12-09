@@ -165,18 +165,21 @@ fn detect_abi() -> LandlockAbi {
     LandlockAbi::Unsupported
 }
 
-#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 fn kernel_version() -> String {
-    // Spawning `uname -sr` is a one-shot synchronous side-task that runs
-    // during backend construction, before the tokio executor is needed.
-    // Using std::process::Command keeps this off the runtime and lets
-    // probing happen in non-async test contexts.
-    if let Ok(output) = std::process::Command::new("uname").arg("-sr").output()
-        && let Ok(text) = String::from_utf8(output.stdout)
-    {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
+    // Query the kernel directly via uname(2) instead of spawning an external
+    // `uname` binary through PATH.
+    #[allow(unsafe_code)]
+    let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
+    #[allow(unsafe_code)]
+    if unsafe { libc::uname(&mut uts) } == 0 {
+        // SAFETY: POSIX guarantees `sysname` and `release` are NUL-terminated.
+        #[allow(unsafe_code)]
+        let sysname = unsafe { std::ffi::CStr::from_ptr(uts.sysname.as_ptr()) }.to_string_lossy();
+        #[allow(unsafe_code)]
+        let release = unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()) }.to_string_lossy();
+        let combined = format!("{} {}", sysname.trim(), release.trim());
+        if !combined.trim().is_empty() {
+            return combined;
         }
     }
     "Linux (unknown)".to_owned()

@@ -458,12 +458,13 @@ mod tests {
         assert!(sbpl.contains(
             "(deny process-exec\n    (require-all\n        (subpath \"/private/var/tmp\")\n    )"
         ));
-        assert!(
-            sbpl.contains(
-                "(deny process-exec\n    (require-all\n        (subpath \
-                 \"/private/var/folders\")\n    )"
-            )
+        let expected_var_folders = concat!(
+            "(deny process-exec\n",
+            "    (require-all\n",
+            "        (subpath \"/private/var/folders\")\n",
+            "    )"
         );
+        assert!(sbpl.contains(expected_var_folders));
     }
 
     #[test]

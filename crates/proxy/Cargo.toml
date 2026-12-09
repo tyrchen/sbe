@@ -9,7 +9,6 @@ edition.workspace = true
 license.workspace = true
 documentation.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme.workspace = true
 
 [dependencies]
@@ -19,3 +18,4 @@ tracing.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 idna.workspace = true
+subtle.workspace = true

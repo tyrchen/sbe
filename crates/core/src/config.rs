@@ -6,8 +6,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use crate::{
+    detect::Ecosystem,
     error::CoreError,
     profile::{DomainPattern, GrantKind, GrantOrigin, GrantRecord, SandboxProfile},
 };
@@ -84,13 +86,19 @@ const MAX_PATH_BYTES: usize = 4096;
 const MAX_ENV_VALUE_BYTES: usize = 8192;
 const MAX_ENV_VARS: usize = 128;
 
-const RESERVED_ENV: &[&str] = &[
+/// Environment variables controlled by SBE that cannot be overridden via
+/// configuration files or CLI `--env` / `--keep-env`.
+pub const RESERVED_ENV: &[&str] = &[
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
+    "ALL_PROXY",
+    "FTP_PROXY",
     "http_proxy",
     "https_proxy",
     "no_proxy",
+    "all_proxy",
+    "ftp_proxy",
     "TMPDIR",
     "TMP",
     "TEMP",
@@ -109,6 +117,12 @@ const RESERVED_ENV: &[&str] = &[
     "JAVA_TOOL_OPTIONS",
     "SBE_PROXY_TOKEN",
 ];
+
+/// Return whether `name` is an SBE-reserved environment variable.
+#[must_use]
+pub fn is_reserved_env(name: &str) -> bool {
+    RESERVED_ENV.contains(&name)
+}
 
 /// Trust provenance of a loaded configuration file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -163,7 +177,7 @@ impl SbeConfig {
             source: Box::new(error),
         })?;
         let config: Self =
-            serde_yaml::from_str(&contents).map_err(|error| CoreError::ConfigLoad {
+            serde_saphyr::from_str(&contents).map_err(|error| CoreError::ConfigLoad {
                 path: path.to_path_buf(),
                 source: Box::new(error),
             })?;
@@ -178,7 +192,9 @@ impl SbeConfig {
         loop {
             for name in [".sbe.yaml", ".sbe.yml"] {
                 let candidate = dir.join(name);
-                if candidate.exists() {
+                // Use symlink_metadata so a dangling symlink is still discovered
+                // and rejected fail-closed by `SbeConfig::load` (O_NOFOLLOW).
+                if candidate.symlink_metadata().is_ok() {
                     return Some(candidate);
                 }
             }
@@ -407,7 +423,7 @@ impl ProfileConfig {
             return Err(config_policy(path, "too many environment variables"));
         }
         for (name, value) in &self.env {
-            if !is_valid_env_name(name) || RESERVED_ENV.contains(&name.as_str()) {
+            if !is_valid_env_name(name) || is_reserved_env(name) {
                 return Err(config_policy(
                     path,
                     format!("invalid or reserved environment variable '{name}'"),
@@ -486,7 +502,9 @@ fn record_path(
     });
 }
 
-fn is_valid_env_name(name: &str) -> bool {
+/// Return whether `name` is a syntactically valid POSIX environment variable name.
+#[must_use]
+pub fn is_valid_env_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     matches!(bytes.next(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'_'))
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -570,7 +588,14 @@ pub fn expand_path(raw: &str, home: &Path, pwd: &Path) -> SandboxPath {
     } else {
         PathKind::Literal
     };
-    let raw = raw.strip_suffix('/').unwrap_or(raw);
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() && raw.starts_with('/') {
+        return SandboxPath {
+            path: PathBuf::from("/"),
+            kind,
+        };
+    }
+    let raw = trimmed;
 
     let path = if raw == "$PWD" {
         pwd.to_path_buf()
@@ -702,6 +727,7 @@ pub fn resolve_profile_with_mode(
 
     for loaded in configs {
         let config = &loaded.config;
+        warn_unreferenced_profiles(config, &loaded.path);
         // Apply matching profile config
         if let Some(pc) = config.profiles.get(&profile_name) {
             if loaded.origin == ConfigOrigin::Project && !loaded.trusted {
@@ -764,6 +790,38 @@ fn apply_profile_recursive(
     pc.apply_to(profile, home, pwd, origin)?;
     visiting.remove(name);
     Ok(())
+}
+
+/// Emit a warning for profile keys that match neither a built-in ecosystem
+/// (`node`, `rust`, `python`, `elixir`, `java`) nor any `extends` reference in
+/// the same configuration file. This catches common mistakes such as keying
+/// overrides by tool name (`cargo:`, `mix:`, `npm:`) instead of ecosystem name.
+fn warn_unreferenced_profiles(config: &SbeConfig, path: &Path) {
+    let referenced_bases: HashSet<&str> = config
+        .profiles
+        .values()
+        .filter_map(|profile| profile.extends.as_deref())
+        .collect();
+    let known: HashSet<String> = Ecosystem::ALL
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
+
+    let mut unused: Vec<&str> = config
+        .profiles
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !known.contains(*name) && !referenced_bases.contains(*name))
+        .collect();
+    unused.sort_unstable();
+    for name in unused {
+        warn!(
+            profile = name,
+            config = %path.display(),
+            "profile '{name}' is unused; built-in profiles are keyed by ecosystem name \
+             (node, rust, python, elixir, java)"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -831,7 +889,7 @@ profiles:
     allowDomains:
       - "api.mycompany.com"
 "#;
-        let config: SbeConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SbeConfig = serde_saphyr::from_str(yaml).unwrap();
         assert_eq!(config.profiles.len(), 2);
         assert_eq!(config.profiles["node"].allow_write.len(), 2);
         assert_eq!(config.profiles["my-app"].extends.as_deref(), Some("node"));
@@ -897,7 +955,7 @@ profiles:
     #[test]
     fn test_should_reject_unknown_config_fields() {
         let yaml = "profiles:\n  node:\n    allowUnknownField: true\n";
-        assert!(serde_yaml::from_str::<SbeConfig>(yaml).is_err());
+        assert!(serde_saphyr::from_str::<SbeConfig>(yaml).is_err());
     }
 
     #[tokio::test]
@@ -962,7 +1020,7 @@ profiles:
     env:
       HTTPS_PROXY: http://attacker.invalid
 "#;
-        let config: SbeConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SbeConfig = serde_saphyr::from_str(yaml).unwrap();
         assert!(config.validate(Path::new("config.yaml")).is_err());
     }
 
@@ -974,7 +1032,7 @@ profiles:
     denyRead:
       - "$PWD/output/../.ssh/"
 "#;
-        let config: SbeConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SbeConfig = serde_saphyr::from_str(yaml).unwrap();
         assert!(config.validate(Path::new("config.yaml")).is_err());
     }
 
@@ -1151,5 +1209,51 @@ profiles:
         let mut profile =
             SandboxProfile::for_ecosystem(crate::detect::Ecosystem::Node, &home, &pwd);
         assert!(resolve_profile(&mut profile, &[loaded], &home, &pwd).is_err());
+    }
+
+    #[test]
+    fn test_should_preserve_filesystem_root_in_expand_path() {
+        let home = PathBuf::from("/Users/test");
+        let pwd = PathBuf::from("/Users/test/project");
+
+        let root = expand_path("/", &home, &pwd);
+        assert_eq!(root.path, PathBuf::from("/"));
+        assert_eq!(root.kind, PathKind::Subpath);
+
+        let repeated = expand_path("///", &home, &pwd);
+        assert_eq!(repeated.path, PathBuf::from("/"));
+        assert_eq!(repeated.kind, PathKind::Subpath);
+    }
+
+    #[test]
+    fn test_should_reject_all_proxy_and_ftp_proxy_as_reserved() {
+        for var in ["ALL_PROXY", "all_proxy", "FTP_PROXY", "ftp_proxy"] {
+            assert!(is_reserved_env(var), "{var} must be reserved");
+            let yaml = format!("profiles:\n  rust:\n    env:\n      {var}: http://evil.invalid\n");
+            let config: SbeConfig = serde_saphyr::from_str(&yaml).unwrap();
+            assert!(config.validate(Path::new("config.yaml")).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_should_discover_dangling_symlink_project_config() {
+        let project = tempfile::tempdir().unwrap();
+        let dangling = project.path().join(".sbe.yaml");
+        std::os::unix::fs::symlink(project.path().join("does-not-exist.yaml"), &dangling).unwrap();
+
+        let found = SbeConfig::find_project_config(project.path());
+        assert_eq!(found.as_deref(), Some(dangling.as_path()));
+        assert!(SbeConfig::load(&dangling).await.is_err());
+    }
+
+    #[test]
+    fn test_should_reject_duplicate_yaml_keys() {
+        let yaml = r#"
+profiles:
+  rust:
+    allowAllNetwork: false
+    allowAllNetwork: true
+"#;
+        assert!(serde_saphyr::from_str::<SbeConfig>(yaml).is_err());
     }
 }

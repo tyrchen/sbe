@@ -267,7 +267,7 @@ mod macos {
         }
     }
 
-    fn parse_macos_event(line: &str, pid: u32) -> Option<SandboxEvent> {
+    pub(super) fn parse_macos_event(line: &str, pid: u32) -> Option<SandboxEvent> {
         if !line.contains("deny") || !line.contains(&format!("({pid})")) {
             return None;
         }
@@ -285,6 +285,7 @@ mod macos {
         };
 
         let target = line
+            .trim_end_matches(['\r', '\n'])
             .rsplit_once(' ')
             .map(|(_, t)| t.to_owned())
             .unwrap_or_default();
@@ -485,5 +486,15 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(open_audit_log(&link).await.is_err());
         assert_eq!(tokio::fs::read_to_string(target).await.unwrap(), "sentinel");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_should_trim_newline_from_macos_audit_target() {
+        let line = "2026-12-09 00:00:00.000 sandboxd[123] deny(1) file-read-data (42) \
+                    /Users/test/.ssh/id_rsa\n";
+        let event = macos::parse_macos_event(line, 42).expect("parsed event");
+        assert_eq!(event.operation, "file-read");
+        assert_eq!(event.target, "/Users/test/.ssh/id_rsa");
     }
 }

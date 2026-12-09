@@ -41,10 +41,14 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --component llvm-tools-preview
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@d630c3ba8c9bb0648bcefda869fb0d9b98c611d9 # cargo-llvm-cov
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-llvm-cov
       - name: install nextest
-        uses: taiki-e/install-action@b2876a75f58e1551c204bbfe1b56c63dabd6fcb0 # nextest
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # - name: Install Protoc
       #   uses: arduino/setup-protoc@a8b67ba40b37d35169e222f3bb352603327985b6 # v2.1.0
 
@@ -52,10 +56,10 @@ jobs:
       # archive checksum and GitHub build-provenance attestation before install.
       # nextest stays outside because its proxy tests bind random localhost TCP
       # ports.
-      - name: Install sbe 0.4.2 (dogfood)
-        uses: tyrchen/sbe@dba413595698f878a07c2106b45bf7b115ad1bea # sbexec-v0.4.2
+      - name: Install sbe 0.4.3 (dogfood)
+        uses: tyrchen/sbe@4239b428329c3ecf0d5aec4c2a51fd714482d9f9 # sbexec-v0.4.3
         with:
-          version: '0.4.2'
+          version: '0.4.3'
       - name: sbe smoke
         run: |
           sbe --version
@@ -78,7 +82,7 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal
       - name: Install security tools
-        uses: taiki-e/install-action@d630c3ba8c9bb0648bcefda869fb0d9b98c611d9
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-audit@0.22.1,cargo-deny@0.19.8,cargo-machete@0.9.2
       - name: Check workflow security invariants

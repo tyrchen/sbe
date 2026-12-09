@@ -41,6 +41,9 @@ common:
     - "~/.pypirc"
     - "~/.hex/hex_api_key"
     - "~/.config/gh/"
+    # AI coding agent credentials and session state
+    - "~/.claude/"
+    - "~/.claude.json"
     # Environment secrets
     - "$PWD/.env"
     - "$PWD/.env.local"

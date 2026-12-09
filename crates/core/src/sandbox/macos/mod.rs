@@ -102,17 +102,32 @@ impl SandboxBackend for MacosSandbox {
     }
 }
 
-#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 fn kernel_version() -> String {
-    // `uname -sr` runs once at construction; see `linux/probe.rs` for the
-    // matching note. std::process::Command avoids touching the tokio runtime.
-    if let Ok(output) = std::process::Command::new("uname").arg("-sr").output()
-        && let Ok(text) = String::from_utf8(output.stdout)
-    {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
+    // Query the kernel directly via uname(3) instead of spawning an external
+    // `uname` binary through PATH.
+    let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut uts) } == 0 {
+        // SAFETY: POSIX guarantees `sysname` and `release` are NUL-terminated.
+        let sysname = unsafe { std::ffi::CStr::from_ptr(uts.sysname.as_ptr()) }.to_string_lossy();
+        let release = unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()) }.to_string_lossy();
+        let combined = format!("{} {}", sysname.trim(), release.trim());
+        if !combined.trim().is_empty() {
+            return combined;
         }
     }
     "Darwin (unknown)".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_should_report_darwin_kernel_via_uname() {
+        let version = kernel_version();
+        assert!(
+            version.starts_with("Darwin "),
+            "unexpected kernel version: {version}"
+        );
+    }
 }
