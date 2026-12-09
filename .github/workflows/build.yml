@@ -64,6 +64,11 @@ jobs:
         run: |
           sbe --version
           sbe profiles >/dev/null
+      # macOS 26 runners use Homebrew rustup without a pre-existing ~/.cargo;
+      # create the Cargo cache parents before bootstrapping with sbe 0.4.3.
+      - name: Prepare Cargo cache parent for dogfood sbe 0.4.3
+        if: runner.os == 'macOS'
+        run: mkdir -p "${CARGO_HOME:-$HOME/.cargo}/registry" "${CARGO_HOME:-$HOME/.cargo}/git"
 
       - name: Check code format
         run: cargo fmt --all -- --check

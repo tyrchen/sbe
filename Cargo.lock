@@ -611,7 +611,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sbe-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "dirs",
  "idna",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "sbe-proxy"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "base64",
  "getrandom",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "sbexec"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "base64",

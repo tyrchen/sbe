@@ -97,6 +97,10 @@ jobs:
           set -euo pipefail
           case "$TARGET" in
             aarch64-apple-darwin)
+              # macOS 26 runners use Homebrew rustup without a pre-existing
+              # ~/.cargo; create the Cargo cache parents before bootstrapping
+              # with sbe 0.4.3.
+              mkdir -p "${CARGO_HOME:-$HOME/.cargo}/registry" "${CARGO_HOME:-$HOME/.cargo}/git"
               rustup target add "$TARGET"
               sbe run -- \
                 cargo build --release --locked --target "$TARGET" \

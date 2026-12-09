@@ -120,6 +120,66 @@ impl ProxyEndpoint {
             ("SBE_PROXY_TOKEN", self.token.clone()),
         ]
     }
+
+    /// Render a minimal Maven `settings.xml` configuring SBE's authenticated
+    /// loopback proxy for `https` and `http` remote repositories.
+    ///
+    /// Maven's HTTP transports (`maven-resolver-transport-http` and Wagon)
+    /// configure Apache HttpClient with a credentials provider populated from
+    /// Maven `settings.xml` `<proxies>` rather than `java.net.Authenticator`,
+    /// so the JVM proxy agent alone receives HTTP 407 from SBE's proxy.
+    pub fn maven_proxy_settings_xml(&self, non_proxy_hosts: &str) -> String {
+        let token = escape_xml(&self.token);
+        let non_proxy_line = if non_proxy_hosts.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n      <nonProxyHosts>{}</nonProxyHosts>",
+                escape_xml(non_proxy_hosts)
+            )
+        };
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <settings xmlns=\"http://maven.apache.org/SETTINGS/1.0.0\">\n  \
+               <proxies>\n    \
+                 <proxy>\n      \
+                   <id>sbe-https</id>\n      \
+                   <active>true</active>\n      \
+                   <protocol>https</protocol>\n      \
+                   <host>127.0.0.1</host>\n      \
+                   <port>{port}</port>\n      \
+                   <username>sbe</username>\n      \
+                   <password>{token}</password>{non_proxy_line}\n    \
+                 </proxy>\n    \
+                 <proxy>\n      \
+                   <id>sbe-http</id>\n      \
+                   <active>true</active>\n      \
+                   <protocol>http</protocol>\n      \
+                   <host>127.0.0.1</host>\n      \
+                   <port>{port}</port>\n      \
+                   <username>sbe</username>\n      \
+                   <password>{token}</password>{non_proxy_line}\n    \
+                 </proxy>\n  \
+               </proxies>\n\
+             </settings>\n",
+            port = self.port,
+        )
+    }
+}
+
+fn escape_xml(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 /// A bounded, authenticated, domain-filtering HTTP CONNECT proxy.
@@ -676,6 +736,27 @@ mod tests {
             standard[0]
                 .1
                 .contains("-Dhttp.nonProxyHosts=localhost|*.localhost|127.*|[::1]")
+        );
+    }
+
+    #[test]
+    fn test_should_render_maven_proxy_settings_xml_with_credentials() {
+        let endpoint = ProxyEndpoint {
+            port: 34567,
+            token: "tok&<en>\"'".to_owned(),
+        };
+        let strict_xml = endpoint.maven_proxy_settings_xml("");
+        assert!(strict_xml.contains("<protocol>https</protocol>"));
+        assert!(strict_xml.contains("<protocol>http</protocol>"));
+        assert!(strict_xml.contains("<host>127.0.0.1</host>"));
+        assert!(strict_xml.contains("<port>34567</port>"));
+        assert!(strict_xml.contains("<username>sbe</username>"));
+        assert!(strict_xml.contains("<password>tok&amp;&lt;en&gt;&quot;&apos;</password>"));
+        assert!(!strict_xml.contains("<nonProxyHosts>"));
+
+        let standard_xml = endpoint.maven_proxy_settings_xml("localhost|*.localhost|127.*|::1");
+        assert!(
+            standard_xml.contains("<nonProxyHosts>localhost|*.localhost|127.*|::1</nonProxyHosts>")
         );
     }
 
