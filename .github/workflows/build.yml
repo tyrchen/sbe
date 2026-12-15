@@ -41,11 +41,11 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --component llvm-tools-preview
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-llvm-cov
       - name: install nextest
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -57,7 +57,7 @@ jobs:
       # nextest stays outside because its proxy tests bind random localhost TCP
       # ports.
       - name: Install sbe 0.5.2 (dogfood)
-        uses: tyrchen/sbe@9698cb3223f3f690d941be686411966e61ef1181 # sbexec-v0.5.2
+        uses: tyrchen/sbe@0ce60f023f0a033103f81793a4beee1983e45f39 # sbexec-v0.5.2
       - name: sbe smoke
         run: |
           sbe --version
@@ -80,7 +80,7 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal
       - name: Install security tools
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-audit@0.22.1,cargo-deny@0.19.8,cargo-machete@0.9.2
       - name: Check workflow security invariants

@@ -86,7 +86,7 @@ jobs:
       # targets the sandboxed build warms the upload action's cache;
       # cross-musl targets use a host-native sandboxed check.
       - name: Install sbe 0.5.2 (dogfood)
-        uses: tyrchen/sbe@9698cb3223f3f690d941be686411966e61ef1181 # sbexec-v0.5.2
+        uses: tyrchen/sbe@0ce60f023f0a033103f81793a4beee1983e45f39 # sbexec-v0.5.2
       - name: Pre-build under sbe (dogfood)
         shell: bash
         env:
