@@ -435,6 +435,6 @@ SPDX SBOMs, and GitHub build-provenance attestations.
 
 ## License
 
-MIT. See [LICENSE.md](LICENSE.md).
+MIT + NO CLAUDE (`MITNC-1.0`). See [LICENSE](LICENSE).
 
 Copyright 2025–2026 Tyr Chen

@@ -133,7 +133,7 @@ jobs:
           manifest_path: apps/cli/Cargo.toml
           locked: true
           checksum: sha256
-          include: LICENSE.md,README.md,sbe-${{ matrix.target }}.spdx.json
+          include: LICENSE,README.md,sbe-${{ matrix.target }}.spdx.json
 
       - name: Attest release archive provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

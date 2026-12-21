@@ -148,7 +148,6 @@ Both are real gaps to fix in a follow-up; reverting CI to bare cargo
 until the defaults cover Homebrew rustup and the Linux loopback case
 is handled.
 
-Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com> - ([195eb42](https://github.com/tyrchen/sbe/commit/195eb42d81c1ae0fe4c202c361b78c24dd5dd5a0)) - Tyr Chen
 
 ### Tests
 
