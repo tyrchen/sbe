@@ -45,7 +45,7 @@ jobs:
         env:
           OUTPUT: CHANGES.md
       - name: Create or update release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
@@ -121,7 +121,7 @@ jobs:
 
       - name: Build and upload binary to release
         id: upload
-        uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1
+        uses: taiki-e/upload-rust-binary-action@9c415d4c67bf4e6c1b9887d871740f1a1414200d # v1
         with:
           bin: sbe
           target: ${{ matrix.target }}
